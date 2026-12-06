@@ -2762,6 +2762,15 @@ const ALL_KIND = "diary-pwa-backup-all", isAllKind = k => k === ALL_KIND || k ==
     root.document.open(); root.document.write(html); root.document.close()
     holidaysUpdate()   // 不等它：頁面先用內建的假期表打開，讀到新的再換上去
   }
+  // 編者按 / Editor's note：匯入完成後「重新載入頁面」不能再呼叫 launch()：launch 用 document.write 把整頁換掉，而日誌頁的腳本有很多頂層 const／let，
+  //   在同一個視窗裏第二次寫入就會出現「Identifier 'IP' has already been declared」、整支腳本停掉，畫面全黑（要關掉重開才好）。
+  //   只有第一次（從開機畫面 index.html 進來）可以用 launch；已經在日誌頁裏，就用真正的重新載入（資料已經寫進 IndexedDB，重載後開機流程會自己組頁）。
+  //   English: launch() rewrites the page with document.write; doing that a second time in the same window redeclares the template's top-level const/let and kills its script (black screen). From the diary page, do a real reload instead.
+  function relaunch() {
+    if (root.document.getElementById("boot")) return launch()   // 還在開機畫面：第一次組頁，沒有問題
+    root.location.reload()
+    return new Promise(() => {})   // 頁面即將被換掉，後面的程式不用再跑
+  }
   async function importFiles(files) {   // 讀 dataXXXX.json（可一次選好幾個）；回傳摘要
     const s = getStore(), found = [], wxs = [], remsIn = []
     for (const f of files) {
@@ -3098,7 +3107,7 @@ const ALL_KIND = "diary-pwa-backup-all", isAllKind = k => k === ALL_KIND || k ==
     if (!ok) { say("已取消，沒有匯入任何東西"); return }
     const done = await commitCsvAdd(parsed)
     await modal("已匯入", csvSummary(done, true) + "\n按「好」會重新載入頁面。", [{ label: "好", kind: "pri", value: 1 }])
-    await launch()
+    await relaunch()
   }
   function startDataImport() {   // 「匯入資料檔」按鈕按下的當下呼叫：先打開檔案選單（瀏覽器只准許在剛按下時打開），選完再算、再問。日誌資料檔、備份檔、天氣檔可以一起選，程式依內容自己分
     const d = root.document, inp = d.createElement("input")
@@ -3134,7 +3143,7 @@ const ALL_KIND = "diary-pwa-backup-all", isAllKind = k => k === ALL_KIND || k ==
         await commitDataAdd(p)
         const wxLine = nWx ? "\n" + wxImportMsg(await importWxFiles(p.wxs)) : ""   // 重新載入之前先匯入：新組的頁面就帶著天氣
         await modal("已加入", (yrs || "前言") + "已經加進日誌。" + wxLine + "\n照片不在資料檔裏，有 .jpg 備份的話請到「照片」那排按「還原…」。\n按「好」會重新載入頁面。", [{ label: "好", kind: "pri", value: 1 }])
-        await launch()   // 年份選單是組頁時依資料產生的，要重新組頁才看得到新的年份
+        await relaunch()   // 年份選單是組頁時依資料產生的，要重新組頁才看得到新的年份（見 relaunch：不能在日誌頁裏再呼叫 launch）
       } catch (e) { say("匯入失敗：" + (e && e.message || e), 7000) }
     }
     inp.addEventListener("cancel", () => inp.remove())
@@ -3184,7 +3193,7 @@ const ALL_KIND = "diary-pwa-backup-all", isAllKind = k => k === ALL_KIND || k ==
     } catch (e) { el.innerHTML = '<h1>生活日誌</h1><p class="err">打不開：' + String(e && e.message || e) + "</p>" }
   }
 
-  const api = { pdfTools: { annSvg, annBox, annHit, annMove, buildPdf, pageText, findIn }, boot, launch, handle, startReminders, syncPush, installRemMenu, remCheck, doRemSave, readRems, saveRems, cleanRem, mergeRems, yearRems, dueOccurrence, remText, prePickPhotos, loadCardPhotos, prePickPdf, loadCardPdfs, installPdf, pdfHtml, addPdfFiles, readPdf, startWeather, startBackupReminder, bkremCheck, bkremRead, bkremText, doBkremPick, readAcIndex, deleteAutoCopies, photoActions, installPhotoImport, startPhotoImport, askQuality, PHOTO_TIERS, askDate, addPhotoFiles, weatherForPage, importWeatherData, importWxFiles, isWxFile, wxRecord, applyWxCfg, readWeather, weatherUpdate, okName, dateOf, assemble, parse, mergeEdits, mergeRows, sortRows, readPushState, pushStatusText, pushRetry, importFiles, hasLocalData, isIOS, planDataAdd, commitDataAdd, startDataImport, installDataImport, validRow, effectiveDays, makeBackupBody, planRestore, parseCsv, parseDT, htmlToText, csvTravelRows, travelLines, insertAbove, findBlocks, readMark, stripMark, markStr, fnv20, buildCsvPlan, planCsvAdd, commitCsvAdd, importCsvFiles, csvSummary, isCsvFile,
+  const api = { pdfTools: { annSvg, annBox, annHit, annMove, buildPdf, pageText, findIn }, boot, launch, relaunch, handle, startReminders, syncPush, installRemMenu, remCheck, doRemSave, readRems, saveRems, cleanRem, mergeRems, yearRems, dueOccurrence, remText, prePickPhotos, loadCardPhotos, prePickPdf, loadCardPdfs, installPdf, pdfHtml, addPdfFiles, readPdf, startWeather, startBackupReminder, bkremCheck, bkremRead, bkremText, doBkremPick, readAcIndex, deleteAutoCopies, photoActions, installPhotoImport, startPhotoImport, askQuality, PHOTO_TIERS, askDate, addPhotoFiles, weatherForPage, importWeatherData, importWxFiles, isWxFile, wxRecord, applyWxCfg, readWeather, weatherUpdate, okName, dateOf, assemble, parse, mergeEdits, mergeRows, sortRows, readPushState, pushStatusText, pushRetry, importFiles, hasLocalData, isIOS, planDataAdd, commitDataAdd, startDataImport, installDataImport, validRow, effectiveDays, makeBackupBody, planRestore, parseCsv, parseDT, htmlToText, csvTravelRows, travelLines, insertAbove, findBlocks, readMark, stripMark, markStr, fnv20, buildCsvPlan, planCsvAdd, commitCsvAdd, importCsvFiles, csvSummary, isCsvFile,
     get store() { return getStore() }, get W() { return W }, useStore(s) { store = s }, memStore }
   root.PwaHost = api
   if (typeof module !== "undefined" && module.exports) module.exports = api
