@@ -99,6 +99,11 @@
   //   These two are string patches applied at assembly time, not edits to the template file: the template is shared with the Scriptable master and only the web version has PDFs.
   const PDF_BTN_ANCHOR = "hostSend({addphoto:d},{go:d,pend:'skip'})};rb.appendChild(pb);"
   const PDF_BTN_PATCH = PDF_BTN_ANCHOR + `if(!IP.filePlus)IP.filePlus='<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 18v-6"/>';const pf=ib('filePlus','加入 PDF');pf.onclick=async()=>{if(changed){toast('請先按「儲存」保存提醒設定，再加入 PDF');return}window.HOST_PICK_PDF&&window.HOST_PICK_PDF();await saveEdit(d,ta.value,null,true);hostSend({addpdf:d},{go:d,pend:'skip'})};rb.appendChild(pf);`
+  // ---------- 照片放大畫面：加「分享」「下載」兩顆按鈕（只有網頁版有；模板檔和 Scriptable 母版共用，所以也是組頁時改字串）----------
+  // 編者按 / Editor's note：在放大畫面底部按鈕列最前面插入 PwaHost.photoActions(p, bar)；找不到那一行（模板改過）就不插，放大畫面照舊，其他功能不受影響。
+  //   English: inserts PwaHost.photoActions(p, bar) at the start of the zoom view's button bar; if the anchor is missing (template changed) nothing is inserted and the zoom view stays as it was.
+  const PH_ZOOM_ANCHOR = "const di=document.createElement('input');di.type='date';"
+  const PH_ZOOM_PATCH = "window.PwaHost&&window.PwaHost.photoActions&&window.PwaHost.photoActions(p,bar);" + PH_ZOOM_ANCHOR
   const PDF_ACT_ANCHOR = `function actHtml(d){return '<div class="act">'+remLinks(d)+phHtml(d)+'</div>'}`
   const PDF_ACT_PATCH = `function actHtml(d){return '<div class="act">'+remLinks(d)+phHtml(d)+(window.PwaHost&&window.PwaHost.pdfHtml?window.PwaHost.pdfHtml(d):'')+'</div>'}`
   const PDF_CSS = ".pdfs{display:flex;flex-direction:column;gap:8px;flex-basis:100%;min-width:0}.pdfc{border:1px solid var(--line);border-radius:10px;overflow:hidden;cursor:pointer;-webkit-tap-highlight-color:transparent}.pdfc img{display:block;max-width:100%;max-height:78vh;width:auto;height:auto;margin:0 auto}.pdfc.open>img{display:none}" +
@@ -145,6 +150,7 @@
     if (tpl.includes(PICK_ANCHOR)) tpl = tpl.replace(PICK_ANCHOR, () => PICK_PATCH)   // 找不到那一行（模板改過）就不插，照舊顯示對話框
     if (tpl.includes(PDF_BTN_ANCHOR)) tpl = tpl.replace(PDF_BTN_ANCHOR, () => PDF_BTN_PATCH)   // 「加入 PDF」按鈕（找不到就沒有這顆按鈕）
     if (tpl.includes(PDF_ACT_ANCHOR)) tpl = tpl.replace(PDF_ACT_ANCHOR, () => PDF_ACT_PATCH)   // 卡片裏的 PDF 區塊（找不到就不顯示）
+    if (tpl.includes(PH_ZOOM_ANCHOR)) tpl = tpl.replace(PH_ZOOM_ANCHOR, () => PH_ZOOM_PATCH)   // 照片放大畫面的「分享」「下載」（找不到就沒有這兩顆）
     for (const [a, b] of TEXT_PATCHES) if (tpl.includes(a)) tpl = tpl.split(a).join(b)   // 提示文字改寫（見上面的 TEXT_PATCHES）
     const html = tpl.replace("__DATA__", () => JSON.stringify(sortRows(rows)).replace(/<\//g, "<\\/"))
     const head = '<link rel="manifest" href="manifest.webmanifest"><link rel="apple-touch-icon" href="icon-180.png">' +
@@ -819,6 +825,42 @@ const ALL_KIND = "diary-pwa-backup-all", isAllKind = k => k === ALL_KIND || k ==
     const idx = await photoIndex(), map = {}
     for (const d of dates) map[d] = await Promise.all(namesOf(idx, d).map(async f => ({ f, s: await urlFor(f) })))
     return map
+  }
+  // 放大畫面的「分享」「下載」：照片本來就在這部裝置（blob 網址），所以不需要網路。
+  // 支援分享選單的裝置（iPhone：選單裏有「儲存影像」可存到相簿、或存到「檔案」）：給「分享」；其他（電腦等）：給「下載」。
+  // 圖檔在放大畫面一打開時就先讀好：iOS 規定分享選單必須在按下去的當下開，不能先等讀檔。不帶 title／text：iOS 存到「檔案」時會多出「文字.txt」。
+  // English: adds Share / Download buttons to the photo zoom view. The file is prefetched when the view opens because iOS only opens the share sheet right inside the tap.
+  function photoActions(p, bar) {
+    if (!p || !p.s || !p.f || !bar) return
+    const nav = root.navigator || {}, doc = root.document
+    const name = /^[\w.-]+\.jpe?g$/i.test(p.f) ? p.f : "日誌照片.jpg"
+    let file = null
+    const ready = root.fetch(p.s).then(r => r.blob()).then(b => (file = new root.File([b], name, { type: b.type || "image/jpeg" }))).catch(() => null)
+    let canShare = false
+    try { canShare = !!(nav.share && nav.canShare && nav.canShare({ files: [new root.File([""], "a.jpg", { type: "image/jpeg" })] })) } catch (e) {}
+    const svg = d => '<svg viewBox="0 0 24 24" aria-hidden="true">' + d + "</svg>"
+    const ICON_SHARE = svg('<path d="M12 3v12M8 7l4-4 4 4"/><path d="M7 10H6a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/>')
+    const ICON_DL = svg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>')
+    const toast = m => { try { root.toast && root.toast(m) } catch (e) {} }
+    const mk = (icon, label, fn) => {
+      const b = doc.createElement("button"); b.className = "ib2"; b.innerHTML = icon + "<span>" + label + "</span>"; b.title = label; b.setAttribute("aria-label", label)
+      b.onclick = e => { e.stopPropagation(); fn() }; bar.appendChild(b); return b
+    }
+    const download = async () => {
+      const f = file || await ready
+      if (!f) { toast("讀不到這張照片"); return }
+      const u = root.URL.createObjectURL(f), a = doc.createElement("a")
+      a.href = u; a.download = f.name; doc.body.appendChild(a); a.click(); a.remove()
+      setTimeout(() => root.URL.revokeObjectURL(u), 10000)
+    }
+    if (canShare) mk(ICON_SHARE, "分享", () => {
+      if (!file) { toast("照片準備中，請再按一次"); return }   // 通常一打開就讀好了；沒好就不能 await（iOS 會拒絕），請再按一次
+      nav.share({ files: [file] }).catch(err => {
+        if (err && err.name === "AbortError") return   // 自己關掉分享選單，不算失敗
+        toast("分享失敗，改為下載"); download()
+      })
+    })
+    if (!(canShare && isIOS())) mk(ICON_DL, "下載", download)   // iPhone／iPad 的分享選單已經有「儲存影像」「儲存到檔案」；網頁版（PWA）直接下載在 iOS 不穩，所以只給分享
   }
   function pushPhotos(map, msg) { if (typeof root.__photosUpdate === "function") root.__photosUpdate(map, msg) }
   async function loadCardPhotos() {   // 頁面載入後，把所有卡片照片補上去
@@ -3111,7 +3153,7 @@ const ALL_KIND = "diary-pwa-backup-all", isAllKind = k => k === ALL_KIND || k ==
     } catch (e) { el.innerHTML = '<h1>生活日誌</h1><p class="err">打不開：' + String(e && e.message || e) + "</p>" }
   }
 
-  const api = { pdfTools: { annSvg, annBox, annHit, annMove, buildPdf, pageText, findIn }, boot, launch, handle, startReminders, syncPush, installRemMenu, remCheck, doRemSave, readRems, saveRems, cleanRem, mergeRems, yearRems, dueOccurrence, remText, prePickPhotos, loadCardPhotos, prePickPdf, loadCardPdfs, installPdf, pdfHtml, addPdfFiles, readPdf, startWeather, startBackupReminder, bkremCheck, bkremRead, bkremText, doBkremPick, readAcIndex, deleteAutoCopies, installPhotoImport, startPhotoImport, askDate, addPhotoFiles, weatherForPage, importWeatherData, importWxFiles, isWxFile, wxRecord, applyWxCfg, readWeather, weatherUpdate, okName, dateOf, assemble, parse, mergeEdits, mergeRows, sortRows, readPushState, pushStatusText, pushRetry, importFiles, hasLocalData, isIOS, planDataAdd, commitDataAdd, startDataImport, installDataImport, validRow, effectiveDays, makeBackupBody, planRestore, parseCsv, parseDT, htmlToText, csvTravelRows, travelLines, insertAbove, findBlocks, readMark, stripMark, markStr, fnv20, buildCsvPlan, planCsvAdd, commitCsvAdd, importCsvFiles, csvSummary, isCsvFile,
+  const api = { pdfTools: { annSvg, annBox, annHit, annMove, buildPdf, pageText, findIn }, boot, launch, handle, startReminders, syncPush, installRemMenu, remCheck, doRemSave, readRems, saveRems, cleanRem, mergeRems, yearRems, dueOccurrence, remText, prePickPhotos, loadCardPhotos, prePickPdf, loadCardPdfs, installPdf, pdfHtml, addPdfFiles, readPdf, startWeather, startBackupReminder, bkremCheck, bkremRead, bkremText, doBkremPick, readAcIndex, deleteAutoCopies, photoActions, installPhotoImport, startPhotoImport, askDate, addPhotoFiles, weatherForPage, importWeatherData, importWxFiles, isWxFile, wxRecord, applyWxCfg, readWeather, weatherUpdate, okName, dateOf, assemble, parse, mergeEdits, mergeRows, sortRows, readPushState, pushStatusText, pushRetry, importFiles, hasLocalData, isIOS, planDataAdd, commitDataAdd, startDataImport, installDataImport, validRow, effectiveDays, makeBackupBody, planRestore, parseCsv, parseDT, htmlToText, csvTravelRows, travelLines, insertAbove, findBlocks, readMark, stripMark, markStr, fnv20, buildCsvPlan, planCsvAdd, commitCsvAdd, importCsvFiles, csvSummary, isCsvFile,
     get store() { return getStore() }, get W() { return W }, useStore(s) { store = s }, memStore }
   root.PwaHost = api
   if (typeof module !== "undefined" && module.exports) module.exports = api
