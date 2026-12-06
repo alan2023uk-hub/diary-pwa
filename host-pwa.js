@@ -810,6 +810,13 @@ const ALL_KIND = "diary-pwa-backup-all", isAllKind = k => k === ALL_KIND || k ==
 
   // ---------- 卡片照片：縮小後存在這部裝置（IndexedDB），檔名規則和 Scriptable 版一樣：「日期_時間_序號.jpg」----------
   const IMG_W = 450, Q_STEPS = [0.6, 0.5, 0.4, 0.3, 0.25, 0.2, 0.15, 0.1], NOSRC_BPP = 0.25   // 和 Scriptable 版相同：最大寬度、JPEG 品質由高到低、沒有原檔時的容量上限（每像素位元組）
+  // 編者按 / Editor's note：加入照片時可以選清晰度（只有網頁版）。第一檔「標準」和以前完全一樣；高的兩檔：品質從 0.8 起試、沒有原檔時的容量上限也放寬，不然高清會被壓回去。選擇只對那一批照片有效，下次又回到「標準」；每張照片各存各的尺寸。
+  //   English: the web version lets you pick a quality tier per batch. "Standard" is exactly the old behaviour; the two higher tiers start at JPEG quality 0.8 and get a looser size cap. The choice applies to that batch only.
+  const PHOTO_TIERS = [
+    { label: "標準（寬 450）", w: IMG_W, q: Q_STEPS, bpp: NOSRC_BPP },
+    { label: "清晰（寬 720）", w: 720, q: [0.8, 0.7].concat(Q_STEPS), bpp: 0.35 },
+    { label: "高清（寬 1080）", w: 1080, q: [0.8, 0.7].concat(Q_STEPS), bpp: 0.45 }
+  ]
   const okName = n => /^\d{4}(-\d{2}-\d{2})?_[\w.-]+\.jpg$/.test(n || "")
   const dateOf = n => /^\d{4}-\d{2}-\d{2}_/.test(n || "") ? n.slice(0, 10) : ""   // 檔名以日期開頭＝屬於那一天的卡片；以年份開頭＝只屬於那一年
   const photoUrls = new Map()   // 檔名 → blob 網址（顯示用，不佔太多記憶體）
@@ -869,19 +876,20 @@ const ALL_KIND = "diary-pwa-backup-all", isAllKind = k => k === ALL_KIND || k ==
       if (dates.length) pushPhotos(await cardMap(dates), "")
     } catch (e) { say("載入照片失敗：" + (e && e.message || e)) }
   }
-  async function encodePhoto(file) {   // 縮到最大寬度 IMG_W，JPEG 品質由高往低試，直到不超過原檔大小（和 Scriptable 版同一套規則）
+  async function encodePhoto(file, tier) {   // 縮到最大寬度（預設 IMG_W；tier 可選更大），JPEG 品質由高往低試，直到不超過原檔大小（和 Scriptable 版同一套規則）
+    tier = tier || PHOTO_TIERS[0]
     const url = root.URL.createObjectURL(file)
     try {
       const img = new root.Image(); img.src = url; await img.decode()
       const iw = img.naturalWidth, ih = img.naturalHeight
       if (!iw || !ih) throw new Error("讀不到圖片大小")
-      const small = iw <= IMG_W + 8, w = Math.min(IMG_W, iw), h = Math.round(ih * w / iw)
+      const small = iw <= tier.w + 8, w = Math.min(tier.w, iw), h = Math.round(ih * w / iw)   // 原圖比所選寬度小就維持原大小，不放大
       const isJpeg = /jpe?g$/i.test(file.name) || file.type === "image/jpeg"
-      const budget = isJpeg ? file.size : w * h * NOSRC_BPP
+      const budget = isJpeg ? file.size : w * h * tier.bpp
       const c = root.document.createElement("canvas"); c.width = w; c.height = h
       const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, w, h); x.drawImage(img, 0, 0, w, h)
       let blob = null
-      for (const q of Q_STEPS) { blob = await new Promise(r => c.toBlob(r, "image/jpeg", q)); if (blob && blob.size <= budget) break }
+      for (const q of tier.q) { blob = await new Promise(r => c.toBlob(r, "image/jpeg", q)); if (blob && blob.size <= budget) break }
       if (!blob) throw new Error("壓縮失敗")
       if (isJpeg && blob.size > file.size && small) blob = file.slice(0, file.size, "image/jpeg")   // 壓縮後仍比原檔大，而且原圖本來就夠小 → 直接用原檔
       return blob
@@ -909,20 +917,22 @@ const ALL_KIND = "diary-pwa-backup-all", isAllKind = k => k === ALL_KIND || k ==
     if (!DATERE.test(date || "")) { say("加入照片失敗：日期不對"); return }
     const pre = prePick; prePick = null
     if (pre && Date.now() - pre.at < 10000) {   // 按下按鈕時相簿已經打開了：選完再處理；這裏不等，沒選照片也不會卡住後面的動作
-      pre.promise.then(fs => { if (fs && fs.length) queue = queue.then(() => addPhotoFiles(date, fs)).catch(e => say("出錯了：" + (e && e.message || e))) })
+      pre.promise.then(async fs => { if (fs && fs.length) { const tier = await askQuality(fs.length); if (!tier) { say("已取消，照片沒有加入"); return } queue = queue.then(() => addPhotoFiles(date, fs, tier)).catch(e => say("出錯了：" + (e && e.message || e))) } })
       return
     }
     if (pre) pre.cancel()
     const pick = await modal("加入照片到 " + date, "選取一張或好幾張相片，會縮小後存在這部裝置。", [{ label: "相片…", kind: "pri", onclick: pickImages }, { label: "取消", value: null }])
     if (!pick) return
-    await addPhotoFiles(date, pick.files)
+    const tier = await askQuality(pick.files.length)
+    if (!tier) return
+    await addPhotoFiles(date, pick.files, tier)
   }
-  async function addPhotoFiles(date, files) {
+  async function addPhotoFiles(date, files, tier) {
     const s = getStore(); let idx = await photoIndex(), ok = 0, bad = 0, i = 0
     say("處理 " + files.length + " 張照片…")
     for (const f of files) {
       try {
-        const blob = await encodePhoto(f)
+        const blob = await encodePhoto(f, tier)
         let name = date + "_" + Date.now() + "_" + (i++) + ".jpg"
         while (idx.some(x => x.f === name)) name = date + "_" + Date.now() + "_" + (i++) + ".jpg"
         await s.set("photo:" + name, blob)
@@ -940,7 +950,28 @@ const ALL_KIND = "diary-pwa-backup-all", isAllKind = k => k === ALL_KIND || k ==
     try { const s = getStore(); return effectiveDays(date.slice(0, 4), await s.get("rows") || [], await s.get("edits") || []).days.has(date) } catch (e) { return true }   // 查不到就不亂提醒
   }
   const okImportDate = v => DATERE.test(v || "") && ymd(noon(v)) === v && +v.slice(0, 4) >= 2000 && +v.slice(0, 4) <= 2100   // 年份範圍和頁面新增日子的規則一樣
-  function askDate(count, def) {   // 問要放到哪一天；回傳 "YYYY-MM-DD"，取消回傳 null
+  function qualityPicker(d) {   // 清晰度下拉選單（每次都從「標準」開始）；tier() 回傳選到的檔位
+    const wrap = d.createElement("div"), lb = d.createElement("p"), sel = d.createElement("select")
+    lb.textContent = "照片清晰度（只對這一批有效）"; lb.style.cssText = "margin:0 0 .3rem;font-size:.92em"
+    sel.style.cssText = "display:block;width:100%;box-sizing:border-box;margin:0 0 .6rem;padding:.6rem;font:inherit;border:1px solid #888;border-radius:10px;background:transparent;color:inherit"
+    PHOTO_TIERS.forEach((t, i) => { const o = d.createElement("option"); o.value = String(i); o.textContent = t.label; o.style.color = "#222"; sel.appendChild(o) })
+    wrap.append(lb, sel)
+    return { el: wrap, tier: () => PHOTO_TIERS[+sel.value] || PHOTO_TIERS[0] }
+  }
+  function askQuality(count) {   // 只問清晰度（「加入照片」從卡片進來、日期已經知道時用）；回傳檔位，取消回傳 null
+    return new Promise(res => {
+      const d = root.document
+      if (!d.getElementById("hu-css")) { const st = d.createElement("style"); st.id = "hu-css"; st.textContent = CSS; d.head.appendChild(st) }
+      const o = d.createElement("div"), b = d.createElement("div"), h = d.createElement("h3"), qp = qualityPicker(d), go = d.createElement("button"), no = d.createElement("button")
+      o.className = "hu-ov"; b.className = "hu-box"; b.setAttribute("role", "dialog"); h.textContent = "加入 " + count + " 張照片"
+      go.type = "button"; go.className = "hu-btn pri"; go.textContent = "加入"
+      no.type = "button"; no.className = "hu-btn"; no.textContent = "取消"
+      const done = v => { o.remove(); res(v) }
+      go.onclick = () => done(qp.tier()); no.onclick = () => done(null)
+      b.append(h, qp.el, go, no); o.appendChild(b); d.body.appendChild(o)
+    })
+  }
+  function askDate(count, def, qp) {   // qp（可選）：有給就把清晰度選單放在同一個視窗裏；呼叫的人事後用 qp.tier() 讀選擇   // 問要放到哪一天；回傳 "YYYY-MM-DD"，取消回傳 null
     return new Promise(res => {
       const d = root.document
       if (!d.getElementById("hu-css")) { const st = d.createElement("style"); st.id = "hu-css"; st.textContent = CSS; d.head.appendChild(st) }
@@ -964,7 +995,7 @@ const ALL_KIND = "diary-pwa-backup-all", isAllKind = k => k === ALL_KIND || k ==
       inp.addEventListener("input", check); inp.addEventListener("change", check)
       go.onclick = () => { if (okImportDate(inp.value)) done(inp.value) }
       no.onclick = () => done(null)
-      b.append(h, m, inp, hint, go, no); o.appendChild(b); d.body.appendChild(o)
+      b.append(h, m, inp, hint); if (qp) b.appendChild(qp.el); b.append(go, no); o.appendChild(b); d.body.appendChild(o)
       check()
     })
   }
@@ -975,9 +1006,9 @@ const ALL_KIND = "diary-pwa-backup-all", isAllKind = k => k === ALL_KIND || k ==
       const fs = [...(inp.files || [])]; inp.remove()
       if (!fs.length) return
       try {
-        const date = await askDate(fs.length, ymd(new Date()))   // 問日期不放進訊息佇列：對話框開著的時候，頁面的同步、備份照常進行
+        const qp = qualityPicker(root.document), date = await askDate(fs.length, ymd(new Date()), qp)   // 問日期不放進訊息佇列：對話框開著的時候，頁面的同步、備份照常進行
         if (!date) { say("已取消，照片沒有加入"); return }
-        queue = queue.then(() => addPhotoFiles(date, fs)).then(() => {   // 加完跳到那一天（那一天沒有卡片就不跳）
+        queue = queue.then(() => addPhotoFiles(date, fs, qp.tier())).then(() => {   // 加完跳到那一天（那一天沒有卡片就不跳）
           const el = typeof root.goDay === "function" ? root.goDay(date) : null
           if (el && el.classList) { el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 2500) }
         }).catch(e => say("出錯了：" + (e && e.message || e)))
@@ -3153,7 +3184,7 @@ const ALL_KIND = "diary-pwa-backup-all", isAllKind = k => k === ALL_KIND || k ==
     } catch (e) { el.innerHTML = '<h1>生活日誌</h1><p class="err">打不開：' + String(e && e.message || e) + "</p>" }
   }
 
-  const api = { pdfTools: { annSvg, annBox, annHit, annMove, buildPdf, pageText, findIn }, boot, launch, handle, startReminders, syncPush, installRemMenu, remCheck, doRemSave, readRems, saveRems, cleanRem, mergeRems, yearRems, dueOccurrence, remText, prePickPhotos, loadCardPhotos, prePickPdf, loadCardPdfs, installPdf, pdfHtml, addPdfFiles, readPdf, startWeather, startBackupReminder, bkremCheck, bkremRead, bkremText, doBkremPick, readAcIndex, deleteAutoCopies, photoActions, installPhotoImport, startPhotoImport, askDate, addPhotoFiles, weatherForPage, importWeatherData, importWxFiles, isWxFile, wxRecord, applyWxCfg, readWeather, weatherUpdate, okName, dateOf, assemble, parse, mergeEdits, mergeRows, sortRows, readPushState, pushStatusText, pushRetry, importFiles, hasLocalData, isIOS, planDataAdd, commitDataAdd, startDataImport, installDataImport, validRow, effectiveDays, makeBackupBody, planRestore, parseCsv, parseDT, htmlToText, csvTravelRows, travelLines, insertAbove, findBlocks, readMark, stripMark, markStr, fnv20, buildCsvPlan, planCsvAdd, commitCsvAdd, importCsvFiles, csvSummary, isCsvFile,
+  const api = { pdfTools: { annSvg, annBox, annHit, annMove, buildPdf, pageText, findIn }, boot, launch, handle, startReminders, syncPush, installRemMenu, remCheck, doRemSave, readRems, saveRems, cleanRem, mergeRems, yearRems, dueOccurrence, remText, prePickPhotos, loadCardPhotos, prePickPdf, loadCardPdfs, installPdf, pdfHtml, addPdfFiles, readPdf, startWeather, startBackupReminder, bkremCheck, bkremRead, bkremText, doBkremPick, readAcIndex, deleteAutoCopies, photoActions, installPhotoImport, startPhotoImport, askQuality, PHOTO_TIERS, askDate, addPhotoFiles, weatherForPage, importWeatherData, importWxFiles, isWxFile, wxRecord, applyWxCfg, readWeather, weatherUpdate, okName, dateOf, assemble, parse, mergeEdits, mergeRows, sortRows, readPushState, pushStatusText, pushRetry, importFiles, hasLocalData, isIOS, planDataAdd, commitDataAdd, startDataImport, installDataImport, validRow, effectiveDays, makeBackupBody, planRestore, parseCsv, parseDT, htmlToText, csvTravelRows, travelLines, insertAbove, findBlocks, readMark, stripMark, markStr, fnv20, buildCsvPlan, planCsvAdd, commitCsvAdd, importCsvFiles, csvSummary, isCsvFile,
     get store() { return getStore() }, get W() { return W }, useStore(s) { store = s }, memStore }
   root.PwaHost = api
   if (typeof module !== "undefined" && module.exports) module.exports = api
